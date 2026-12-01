@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<vehicle type="test">
+    <storeData><name>Fitted test machine</name></storeData>
+    <base>
+        <filename>vehicle.i3d</filename>
+        <components><component centerOfMass="0 0.5 0" mass="1000"/></components>
+    </base>
+    <i3dMappings>
+        <i3dMapping id="frontLights" node="0>0|0"/>
+        <i3dMapping id="pastReference" node="0>0|9"/>
+    </i3dMappings>
+    <cylindered>
+        <movingTools>
+            <movingTool node="house">
+                <rotation rotationAxis="2" rotSpeed="30" rotMax="180" rotMin="-180"/>
+                <controls axis="AXIS_FRONTLOADER_TOOL"/>
+            </movingTool>
+        </movingTools>
+    </cylindered>
+    <lights>
+        <sharedLight linkNode="roofLamp" lightTypes="1" filename="$data/shared/assets/lights/lizard/workingLight20.xml">
+            <rotationNode name="rotationNode1" rotation="-60 0 0"/>
+        </sharedLight>
+        <sharedLight linkNode="rearLamp" filename="$data/shared/assets/lights/lizard/rearLight70_left.xml"/>
+        <sharedLight linkNode="reflector" filename="$data/shared/assets/reflectors/lizard/yellowRound_03.xml"/>
+        <realLights>
+            <low>
+                <light node="workLightFront" lightTypes="2"/>
+            </low>
+            <high>
+                <light node="workLightFront" lightTypes="2"/>
+                <light node="backLights" lightTypes="0"/>
+                <brakeLight node="backLights"/>
+                <turnLightLeft node="turnLeft"/>
+            </high>
+        </realLights>
+        <beaconLights>
+            <beaconLight node="beacon" filename="$data/shared/assets/beaconLights/lizard/beaconLight09.xml"/>
+            <beaconLight node="hiddenBeacon" filename="$data/shared/assets/beaconLights/lizard/beaconLight09.xml"/>
+        </beaconLights>
+    </lights>
+    <enterable>
+        <cameras>
+            <camera node="outdoorCamera" rotatable="true"/>
+            <camera node="indoorCamera" rotatable="true" isInside="true"/>
+        </cameras>
+    </enterable>
+</vehicle>

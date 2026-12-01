@@ -1,0 +1,26 @@
+[package]
+name = "i3d-to-mjcf"
+version = "0.1.0"
+edition = "2024"
+description = "Convert GIANTS Farming Simulator vehicles (i3d + vehicle XML) to MuJoCo MJCF"
+publish = false
+
+[lib]
+name = "i3d_to_mjcf"
+
+[[bin]]
+name = "i3d-to-mjcf"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+glam = "0.32"
+png = "0.18"
+rayon = "1"
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+texture2ddecoder = "0.1"
+
+[profile.release]
+debug = 1

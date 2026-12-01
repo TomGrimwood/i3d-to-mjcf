@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="iso-8859-1"?>
+<!-- A made-up machine: a body, a house that turns on it, and what the house carries. -->
+<i3D name="vehicle" version="1.6">
+  <Files>
+    <File fileId="1" filename="$data/shared/assets/lights/lizard/rearLight70.i3d"/>
+  </Files>
+  <Scene>
+    <TransformGroup name="body" nodeId="1">
+      <TransformGroup name="house" translation="0 1 0" nodeId="2">
+        <Light name="workLightFront" translation="0.5 2 1" rotation="160 0 180" nodeId="3" type="spot" color="0.85 0.85 1" castShadowMap="true" range="20" coneAngle="90" dropOff="2">
+          <Light name="workLightFront1" translation="-1 0 0" nodeId="4" type="spot" color="0.85 0.85 1" range="20" coneAngle="90" dropOff="2"/>
+        </Light>
+        <Light name="backLights" translation="0.9 0.5 -2" rotation="-10 0 0" nodeId="5" type="spot" color="0.5 0 0" range="2.5" coneAngle="80" dropOff="3"/>
+        <Light name="turnLeft" translation="1 0.5 -2" nodeId="6" type="spot" color="0.31 0.14 0" range="4" coneAngle="120" dropOff="3"/>
+        <TransformGroup name="roofLamp" translation="0 2.2 1" rotation="75 0 0" nodeId="7"/>
+        <TransformGroup name="reflector" translation="1 0.4 -2" nodeId="8"/>
+        <TransformGroup name="beacon" translation="0 2.3 -1" nodeId="9"/>
+        <TransformGroup name="hiddenBeacon" translation="0 2.3 -1.2" visibility="false" nodeId="10"/>
+        <Camera name="indoorCamera" translation="0.6 1.8 0.3" rotation="-15 180 0" nodeId="11" fov="70" nearClip="0.1" farClip="5000"/>
+        <!-- The base game's art, turned as its file needs: not in this test. -->
+        <ReferenceNode name="rearLamp" translation="0.9 0.5 -1.95" rotation="-90 0 0" referenceId="1" referenceChildPath="0" nodeId="13"/>
+        <TransformGroup name="pastReference" nodeId="14"/>
+      </TransformGroup>
+      <Camera name="outdoorCamera" translation="0 0 9" nodeId="12" fov="55" nearClip="0.3" farClip="5000"/>
+    </TransformGroup>
+  </Scene>
+</i3D>
