@@ -68,14 +68,17 @@ impl Track {
         out
     }
 
-    fn apply(&self, q: f64, origin: f64, rest: &[Local], local: &mut [Local]) {
+    fn apply(&self, q: f64, origin: f64, local: &mut [Local]) {
         match self {
             Self::Turn { node, axis, ratio, pivot } => {
                 let i = node.index();
                 let turn = DMat3::from_axis_angle(*axis, q * ratio);
                 local[i].r = turn * local[i].r;
+                // About the pivot from where the node is now: a node turned
+                // by two inputs (a frame that steers and oscillates) keeps
+                // the first's turn of its place.
                 if let Some(p) = pivot {
-                    local[i].t = *p + turn * (rest[i].t - *p);
+                    local[i].t = *p + turn * (local[i].t - *p);
                 }
             }
             Self::Shift { node, axis, ratio } => local[node.index()].t += *axis * (q * ratio),
@@ -562,7 +565,7 @@ impl Mechanism {
         pose.local.copy_from_slice(&self.rest);
         for (dof, &value) in self.dofs.iter().zip(q) {
             for track in &dof.tracks {
-                track.apply(value, dof.origin, &self.rest, &mut pose.local);
+                track.apply(value, dof.origin, &mut pose.local);
             }
         }
         self.refresh(&self.active, pose);
