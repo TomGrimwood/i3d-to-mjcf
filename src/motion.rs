@@ -170,7 +170,8 @@ pub fn observe(m: &Mechanism) -> Observation {
             continue;
         };
         let parent = m.parents[node.index()].map_or(Frame::IDENTITY, |p| Frame::rigid(rest.world[p.index()]));
-        if matches!(kind, LocalKind::Ball)
+        let inputs_own = m.dofs.iter().filter(|d| d.tracks.iter().any(|t| t.node() == node)).count();
+        if (matches!(kind, LocalKind::Ball) || inputs_own > 1)
             && let Some(split) = per_input(m, node, &series[k], &inputs, parent)
         {
             moved.extend(split.into_iter().map(|(kind, range, dof, samples)| Moved {
@@ -216,7 +217,8 @@ pub fn observe(m: &Mechanism) -> Observation {
     Observation { rest, moved }
 }
 
-/// A node no one axis explains, read input by input: a component joint free
+/// A node no one axis explains, or one several inputs turn themselves, read
+/// input by input: a component joint free
 /// about several axes (an articulated frame that steers and oscillates, an
 /// axle that pitches and rolls) is one hinge or slide per free axis, each
 /// moved by its own input alone, where a ball would lose their stops.
