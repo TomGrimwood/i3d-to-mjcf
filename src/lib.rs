@@ -115,10 +115,7 @@ pub fn assemble(path: &Path, options: &Options, patch: &dyn Patch) -> Result<Loa
     let authored = options.pose == StartPose::Authored;
     vehicle.pose(&mut scene, authored);
     patch.scene(&vehicle, &mut scene);
-    let mut shapes = match &scene.shapes_file {
-        Some(file) => Shapes::load(file)?,
-        None => Shapes::default(),
-    };
+    let mut shapes = Shapes::of(&scene)?;
     assembly::graft_parts(&vehicle, &mut scene, &mut shapes, &options.data_dirs);
     assembly::link_references(&mut scene, &mut shapes, &options.data_dirs);
     assembly::stand_in_housings(&vehicle, &mut scene, &mut shapes);
