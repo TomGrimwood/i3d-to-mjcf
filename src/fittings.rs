@@ -525,7 +525,8 @@ impl<'a> Reader<'a> {
             let pieces = pieces(self.triangles(id), GLASS_AREA);
             let split = pieces.len() > 1;
             for (k, piece) in pieces.into_iter().enumerate() {
-                let Some(mut glass) = self.glass(id, &piece, eye) else {
+                let fit = if m.attribute("cameraNode").is_some() { fit_screen } else { fit_glass };
+                let Some(mut glass) = fit(&piece, eye).map(|f| self.glass_at(id, f)) else {
                     continue;
                 };
                 if split {
@@ -592,15 +593,18 @@ impl<'a> Reader<'a> {
 
     /// A flat shape's glass, as [`fit_glass`] finds it.
     fn glass(&self, id: NodeId, tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<Glass> {
-        let fit = fit_glass(tris, eye)?;
-        Some(Glass {
+        fit_glass(tris, eye).map(|fit| self.glass_at(id, fit))
+    }
+
+    fn glass_at(&self, id: NodeId, fit: FittedGlass) -> Glass {
+        Glass {
             place: self.place(id, fit.pose),
             size: fit.size,
             outline: fit.outline,
             sag: fit.sag,
             prio: None,
             shown: true,
-        })
+        }
     }
 
     /// A lens shape's triangles: its middle, its extent, the way it faces.
@@ -954,6 +958,31 @@ pub struct FittedGlass {
 /// (or, with none to go by, towards `eye`), its up the vehicle's laid in it.
 #[must_use]
 pub fn fit_glass(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass> {
+    fit_upright(tris, eye, DVec3::Z)
+}
+
+/// [`fit_glass`] of a screen: its up the side of it nearest the vehicle's,
+/// so a picture lies square in a screen that is tilted in its mount.
+#[must_use]
+pub fn fit_screen(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass> {
+    let level = fit_glass(tris, eye)?;
+    let (up, aim) = (DVec3::from_array(level.pose.up), DVec3::from_array(level.pose.aim));
+    let right = up.cross(aim);
+    // The longest side within 45 degrees of upright.
+    let next = level.outline.iter().cycle().skip(1);
+    let side = level
+        .outline
+        .iter()
+        .zip(next)
+        .map(|(a, b)| [b[0] - a[0], b[1] - a[1]])
+        .filter(|d| d[1].abs() > d[0].abs())
+        .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
+    let Some([x, y]) = side else { return Some(level) };
+    fit_upright(tris, eye, (right * x + up * y) * y.signum())
+}
+
+/// [`fit_glass`], its up `upright` laid in its plane.
+fn fit_upright(tris: &[[DVec3; 3]], eye: Option<DVec3>, upright: DVec3) -> Option<FittedGlass> {
     let points: Vec<DVec3> = tris.iter().flatten().copied().collect();
     if points.len() < 3 {
         return None;
@@ -968,7 +997,7 @@ pub fn fit_glass(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass>
     } else {
         eye.map_or(fitted, |e| if fitted.dot(e - mean) < 0.0 { -fitted } else { fitted })
     };
-    let up = DVec3::Z - normal * DVec3::Z.dot(normal);
+    let up = upright - normal * upright.dot(normal);
     let up = up.try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
     let right = up.cross(normal);
     let flat: Vec<[f64; 2]> = points
@@ -1121,6 +1150,17 @@ mod tests {
         let h = hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]]);
         assert_eq!(h.len(), 4);
         assert!(!h.contains(&[0.5, 0.5]));
+    }
+
+    #[test]
+    fn a_screen_tilted_in_its_mount_keeps_its_own_square() {
+        // 0.14 wide, 0.24 tall, facing -X, rolled 7 degrees.
+        let (s, c) = 7.0_f64.to_radians().sin_cos();
+        let at = |y: f64, z: f64| DVec3::new(0.0, y * c - z * s, y * s + z * c);
+        let (a, b, e, d) = (at(0.07, -0.12), at(-0.07, -0.12), at(-0.07, 0.12), at(0.07, 0.12));
+        let fit = fit_screen(&[[a, b, e], [a, e, d]], None).unwrap();
+        assert!((fit.size[0] - 0.14).abs() < 1e-3 && (fit.size[1] - 0.24).abs() < 1e-3, "{:?}", fit.size);
+        assert!(DVec3::from_array(fit.pose.up).dot(at(0.0, 1.0)) > 0.9999);
     }
 
     #[test]
