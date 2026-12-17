@@ -159,6 +159,12 @@ pub struct Scene {
     pub own_nodes: usize,
 }
 
+/// Whether a shape's name says it is a lesser level of detail (`lod1_left`).
+fn coarser(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name.split("lod").skip(1).any(|n| n.starts_with(|c: char| ('1'..='9').contains(&c)))
+}
+
 const fn node_kind(tag: &str) -> Option<NodeKind> {
     match tag.as_bytes() {
         // A reference stands where its file's node goes: a group, whatever
@@ -299,6 +305,20 @@ impl Scene {
         for child in el.children().filter(|c| c.is_element()) {
             if let Some(child) = self.add(child, Some(id)) {
                 self.nodes[id.index()].children.push(child);
+            }
+        }
+        // `lodDistance="0 45"`: its first child is what is drawn up close,
+        // the next the same part again, coarser, from that far off. Children
+        // past the distances are parts of their own (a twin tyre's second),
+        // a coarser one among them told by its name.
+        if let Some(distances) = el.attribute("lodDistance") {
+            let levels = distances.split_whitespace().count();
+            let children = self.nodes[id.index()].children.clone();
+            for (k, child) in children.into_iter().enumerate().skip(1) {
+                let child = &mut self.nodes[child.index()];
+                if k < levels || coarser(&child.name) {
+                    child.visible = false;
+                }
             }
         }
         Some(id)

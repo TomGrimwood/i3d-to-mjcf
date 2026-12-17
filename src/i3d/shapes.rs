@@ -6,6 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail, ensure};
 
 use super::cipher::Cipher;
+use super::{Scene, clean_xml};
 
 const HAS_NORMALS: u32 = 0x01;
 const HAS_UV1: u32 = 0x02;
@@ -56,6 +57,33 @@ impl Shapes {
     pub fn load(path: &Path) -> Result<Self> {
         let raw = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
         Self::parse(&raw).with_context(|| format!("decode {}", path.display()))
+    }
+
+    /// The shapes of `scene`: its shapes file's, or those its i3d writes out
+    /// as text (`<IndexedTriangleSet>`), as small hand-made parts do.
+    ///
+    /// # Errors
+    /// A file is unreadable or malformed.
+    pub fn of(scene: &Scene) -> Result<Self> {
+        if let Some(file) = &scene.shapes_file {
+            return Self::load(file);
+        }
+        let path = scene.path.display();
+        let bytes = std::fs::read(&scene.path).with_context(|| format!("read {path}"))?;
+        let text = clean_xml(&bytes);
+        let doc = roxmltree::Document::parse(&text).with_context(|| format!("parse {path}"))?;
+        Self::written(&doc).with_context(|| format!("shapes of {path}"))
+    }
+
+    /// The shapes an i3d writes out as text.
+    fn written(doc: &roxmltree::Document) -> Result<Self> {
+        let sets = doc
+            .root_element()
+            .children()
+            .filter(|c| c.has_tag_name("Shapes"))
+            .flat_map(|s| s.children().filter(|c| c.has_tag_name("IndexedTriangleSet")));
+        let by_id = sets.map(|set| written_shape(set).map(|s| (s.id, s))).collect::<Result<_>>()?;
+        Ok(Self { by_id })
     }
 
     /// Decode a file's bytes.
@@ -157,6 +185,56 @@ impl<'a> Reader<'a> {
             })
             .collect())
     }
+}
+
+/// One `<IndexedTriangleSet>`: its vertices' places and first texture
+/// coordinates, its triangles, and its subsets (one of them all, unstated).
+fn written_shape(set: roxmltree::Node) -> Result<Shape> {
+    let name = set.attribute("name").unwrap_or_default().to_owned();
+    let id = set.attribute("shapeId").context("a shape without an id")?.parse()?;
+    let list = |outer: &'static str, inner: &'static str| {
+        set.children()
+            .filter(move |c| c.has_tag_name(outer))
+            .flat_map(move |c| c.children().filter(move |e| e.has_tag_name(inner)))
+    };
+    let mut positions = Vec::new();
+    let mut uvs = Vec::new();
+    for v in list("Vertices", "v") {
+        positions.push(numbers::<f32, 3>(v, "p").with_context(|| format!("`{name}`: a vertex"))?);
+        uvs.extend(numbers::<f32, 2>(v, "t0"));
+    }
+    let mut indices = Vec::new();
+    for t in list("Triangles", "t") {
+        let corners = numbers::<u32, 3>(t, "vi").with_context(|| format!("`{name}`: a triangle"))?;
+        ensure!(corners.iter().all(|&i| (i as usize) < positions.len()), "`{name}`: a triangle past its vertices");
+        indices.extend(corners);
+    }
+    let mut subsets = Vec::new();
+    for s in list("Subsets", "Subset") {
+        let get = |a: &str| s.attribute(a).and_then(|v| v.parse::<u32>().ok());
+        let (first, count) = get("firstIndex").zip(get("numIndices")).with_context(|| format!("`{name}`: a subset"))?;
+        ensure!((first as usize + count as usize) <= indices.len(), "`{name}`: a subset past its triangles");
+        subsets.push((first, count));
+    }
+    if subsets.is_empty() {
+        subsets.push((0, u32::try_from(indices.len())?));
+    }
+    Ok(Shape {
+        name,
+        id,
+        uvs: (uvs.len() == positions.len()).then_some(uvs),
+        positions,
+        indices,
+        subsets,
+        skin: None,
+        no_bind_pose: false,
+    })
+}
+
+/// The `N` numbers of an attribute.
+fn numbers<T: std::str::FromStr, const N: usize>(el: roxmltree::Node, attr: &str) -> Option<[T; N]> {
+    let v: Vec<T> = el.attribute(attr)?.split_whitespace().map_while(|n| n.parse().ok()).collect();
+    v.try_into().ok()
 }
 
 fn parse_shape(data: &[u8], kind: u32, version: u8) -> Result<Shape> {
@@ -267,4 +345,25 @@ fn parse_shape(data: &[u8], kind: u32, version: u8) -> Result<Shape> {
 
 fn decode_name(raw: &[u8]) -> String {
     String::from_utf8(raw.to_vec()).unwrap_or_else(|_| raw.iter().map(|&b| char::from(b)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shapes_written_as_text_are_read() {
+        let doc = roxmltree::Document::parse(
+            r#"<i3D><Shapes><IndexedTriangleSet name="plate" shapeId="4">
+              <Vertices count="4"><v p="0 0 0" t0="0 0"/><v p="1 0 0" t0="1 0"/><v p="1 1 0" t0="1 1"/><v p="0 1 0" t0="0 1"/></Vertices>
+              <Triangles count="2"><t vi="0 1 2"/><t vi="0 2 3"/></Triangles>
+            </IndexedTriangleSet></Shapes></i3D>"#,
+        )
+        .unwrap();
+        let shapes = Shapes::written(&doc).unwrap();
+        let plate = &shapes.by_id[&4];
+        assert_eq!(plate.indices, [0, 1, 2, 0, 2, 3]);
+        assert_eq!(plate.subsets, [(0, 6)]);
+        assert_eq!(plate.uvs.as_ref().unwrap()[2], [1.0, 1.0]);
+    }
 }

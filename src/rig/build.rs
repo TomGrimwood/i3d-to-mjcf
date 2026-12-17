@@ -16,7 +16,7 @@ use crate::art::{self, Piece};
 use crate::i3d::{NodeId, Scene, Shapes};
 use crate::math::{Frame, affine_z_up, z_up};
 use crate::mechanism::{Aim, Dof, DofRole, Drive, Mechanism};
-use crate::motion::{Kind, Moved, Observation, fit_polynomial, observe};
+use crate::motion::{Kind, Observation, fit_polynomial, observe};
 use crate::vehicle::{Vehicle, resolve_file};
 
 /// Below this a triangle set is a placeholder.
@@ -224,6 +224,7 @@ impl<'a> Builder<'a> {
 
         // First pass: every joint, named for its body.
         let mut joint_of: HashMap<NodeId, String> = HashMap::new();
+        let mut joint_of_input: HashMap<(NodeId, usize), String> = HashMap::new();
         for moved in &self.seen.moved {
             let Some(&body) = self.index.get(&moved.node) else { continue };
             let name = &rig.bodies[body].name;
@@ -233,8 +234,14 @@ impl<'a> Builder<'a> {
                 Kind::Ball { pivot } => (JointKind::Ball, pivot, DVec3::Z, "ball"),
             };
             let (pos, axis) = self.to_z_up(pos, axis);
-            let joint_name = format!("{name}_{suffix}");
-            let led = leaders.iter().position(|l| *l == Some(moved.node));
+            // A node moved by several inputs, one axis each, is one joint per input.
+            let alone = self.seen.moved.iter().filter(|m| m.node == moved.node).count() > 1;
+            let own = moved.drivers.keys().next().copied().filter(|_| alone);
+            let joint_name = match own {
+                Some(dof) => self.unique(&self.m.dofs[dof].name.clone()),
+                None => format!("{name}_{suffix}"),
+            };
+            let led = own.or_else(|| leaders.iter().position(|l| *l == Some(moved.node)));
             let (role, range, speed, stiffness, damping) = match led.map(|d| &self.m.dofs[d]) {
                 Some(dof) => {
                     let role = match &dof.role {
@@ -251,7 +258,10 @@ impl<'a> Builder<'a> {
                 None => (JointRole::Follower, Some(moved.range), 0.0, 0.0, 0.0),
             };
             let range = if kind == JointKind::Ball { None } else { range };
-            joint_of.insert(moved.node, joint_name.clone());
+            joint_of.entry(moved.node).or_insert_with(|| joint_name.clone());
+            if let Some(dof) = own {
+                joint_of_input.insert((moved.node, dof), joint_name.clone());
+            }
             rig.bodies[body].joints.push(Joint {
                 name: joint_name,
                 kind,
@@ -266,7 +276,6 @@ impl<'a> Builder<'a> {
         }
 
         // Second pass: tie each follower to its input.
-        let moved_by_node: HashMap<NodeId, &Moved> = self.seen.moved.iter().map(|m| (m.node, m)).collect();
         let mut closed = Vec::new();
         for moved in &self.seen.moved {
             let Some(name) = joint_of.get(&moved.node) else { continue };
@@ -278,14 +287,15 @@ impl<'a> Builder<'a> {
                 .flatten()
                 .and_then(|(&dof, samples)| {
                     let leader = leaders[dof]?;
-                    let reference = moved_by_node.get(&leader)?;
+                    let reference = self.seen.moved.iter().find(|m| m.node == leader && m.drivers.contains_key(&dof))?;
                     let leader_samples = reference.drivers.get(&dof)?;
                     let pairs: Vec<(f64, f64)> = leader_samples
                         .iter()
                         .zip(samples)
                         .map(|(a, b)| (a.1, b.1))
                         .collect();
-                    Some((joint_of.get(&leader)?.clone(), fit_polynomial(&pairs)?))
+                    let name = joint_of_input.get(&(leader, dof)).or_else(|| joint_of.get(&leader))?;
+                    Some((name.clone(), fit_polynomial(&pairs)?))
                 });
             match tie {
                 Some((leader, poly)) => rig.couplings.push(Coupling {

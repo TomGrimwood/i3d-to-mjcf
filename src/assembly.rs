@@ -302,7 +302,7 @@ fn hide_variants(scene: &mut Scene, top: NodeId) {
 
 fn open(path: &Path, scene: &mut Scene, shapes: &mut Shapes) -> Option<(Scene, Imported)> {
     let source = Scene::load(path).ok()?;
-    let own = source.shapes_file.as_deref().and_then(|f| Shapes::load(f).ok())?;
+    let own = Shapes::of(&source).ok()?;
     let ids = scene.import(&source, shapes, own);
     Some((source, ids))
 }

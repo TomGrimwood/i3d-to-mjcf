@@ -67,7 +67,7 @@
 //! rear cluster: tail, brake and turn), a side marker `marker`, a number
 //! plate light `detail`; reflectors are left out.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -310,6 +310,18 @@ pub fn of(loaded: &Loaded, pose: StartPose) -> Result<Fittings> {
     Ok(Reader::new(loaded).read(doc.root_element(), pose))
 }
 
+/// The mirror glasses drawn by node `id`, for a mod that neither lists its
+/// mirrors nor names them as such: one for each piece of its shape large
+/// enough to be a glass.
+#[must_use]
+pub fn glasses(loaded: &Loaded, id: NodeId) -> Vec<Glass> {
+    let reader = Reader::new(loaded);
+    pieces(reader.triangles(id), GLASS_AREA)
+        .iter()
+        .filter_map(|piece| reader.glass(id, piece, None))
+        .collect()
+}
+
 /// A vehicle's scene, placed, with what carries what.
 struct Reader<'a> {
     v: &'a Vehicle,
@@ -440,7 +452,10 @@ impl<'a> Reader<'a> {
             })
             .collect();
         let eye = cameras.iter().find(|c| c.kind == "indoor").cloned();
-        let (mirrors, monitors) = self.mirrors(root, eye.as_ref());
+        let (mut mirrors, monitors) = self.mirrors(root, eye.as_ref());
+        if let Some(eye) = eye.as_ref().filter(|_| mirrors.is_empty()) {
+            mirrors = self.unlisted_mirrors(DVec3::from_array(eye.place.pose.pos));
+        }
         let mut used: HashSet<String> = HashSet::new();
         for p in self
             .lamps(root)
@@ -525,7 +540,8 @@ impl<'a> Reader<'a> {
             let pieces = pieces(self.triangles(id), GLASS_AREA);
             let split = pieces.len() > 1;
             for (k, piece) in pieces.into_iter().enumerate() {
-                let Some(mut glass) = self.glass(id, &piece, eye) else {
+                let fit = if m.attribute("cameraNode").is_some() { fit_screen } else { fit_glass };
+                let Some(mut glass) = fit(&piece, eye).map(|f| self.glass_at(id, f)) else {
                     continue;
                 };
                 if split {
@@ -543,6 +559,51 @@ impl<'a> Reader<'a> {
             }
         }
         (mirrors, monitors)
+    }
+
+    /// The glasses of a mod that draws its mirrors but lists none: the
+    /// pieces of every drawn shape named a mirror that are as thin and as
+    /// large as a glass, face the eye from within [`MIRROR_REACH`] and are
+    /// not shut in a box (the ZX300's toolbox holds a piece of its mirrors).
+    fn unlisted_mirrors(&self, eye: DVec3) -> Vec<Glass> {
+        let mut out: Vec<Glass> = Vec::new();
+        for (k, node) in self.s.nodes.iter().enumerate() {
+            if !self.visible[k] || !node.name.to_lowercase().contains("mirror") {
+                continue;
+            }
+            let id = NodeId(k as u32);
+            let mut tris = Vec::new();
+            self.own_triangles(id, &mut tris);
+            for piece in pieces(tris, GLASS_AREA) {
+                let Some(glass) = self.glass(id, &piece, Some(eye)) else { continue };
+                let (at, aim) = (DVec3::from_array(glass.place.pose.pos), DVec3::from_array(glass.place.pose.aim));
+                let small = glass.size[0].min(glass.size[1]);
+                let (to, large) = (eye - at, glass.size[0].max(glass.size[1]));
+                let glass_like = small > 0.06 && large < 0.8 && glass.sag < 0.15 * small;
+                // A coarser level of detail draws the same glass again.
+                let again = out.iter().any(|g| DVec3::from_array(g.place.pose.pos).distance(at) < SAME_GLASS);
+                let faces = to.length() < MIRROR_REACH && to.normalize_or_zero().dot(aim) > 0.2;
+                if glass_like && !again && faces && !self.covered(id, at, to.normalize_or_zero()) {
+                    out.push(glass);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether another drawn shape than `own` lies over `at` on the way `to`,
+    /// unit, within [`COVER`].
+    fn covered(&self, own: NodeId, at: DVec3, to: DVec3) -> bool {
+        let mut tris = Vec::new();
+        (0..self.s.nodes.len()).any(|k| {
+            let id = NodeId(k as u32);
+            if id == own || !self.visible[k] || self.s.node(id).non_renderable {
+                return false;
+            }
+            tris.clear();
+            self.own_triangles(id, &mut tris);
+            tris.iter().any(|t| crossed(t, at, to).is_some_and(|d| COVER.contains(&d)))
+        })
     }
 
     /// The triangles of the visible shapes at and below `id`, in the vehicle.
@@ -592,15 +653,18 @@ impl<'a> Reader<'a> {
 
     /// A flat shape's glass, as [`fit_glass`] finds it.
     fn glass(&self, id: NodeId, tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<Glass> {
-        let fit = fit_glass(tris, eye)?;
-        Some(Glass {
+        fit_glass(tris, eye).map(|fit| self.glass_at(id, fit))
+    }
+
+    fn glass_at(&self, id: NodeId, fit: FittedGlass) -> Glass {
+        Glass {
             place: self.place(id, fit.pose),
             size: fit.size,
             outline: fit.outline,
             sag: fit.sag,
             prio: None,
             shown: true,
-        })
+        }
     }
 
     /// A lens shape's triangles: its middle, its extent, the way it faces.
@@ -954,6 +1018,31 @@ pub struct FittedGlass {
 /// (or, with none to go by, towards `eye`), its up the vehicle's laid in it.
 #[must_use]
 pub fn fit_glass(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass> {
+    fit_upright(tris, eye, DVec3::Z)
+}
+
+/// [`fit_glass`] of a screen: its up the side of it nearest the vehicle's,
+/// so a picture lies square in a screen that is tilted in its mount.
+#[must_use]
+pub fn fit_screen(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass> {
+    let level = fit_glass(tris, eye)?;
+    let (up, aim) = (DVec3::from_array(level.pose.up), DVec3::from_array(level.pose.aim));
+    let right = up.cross(aim);
+    // The longest side within 45 degrees of upright.
+    let next = level.outline.iter().cycle().skip(1);
+    let side = level
+        .outline
+        .iter()
+        .zip(next)
+        .map(|(a, b)| [b[0] - a[0], b[1] - a[1]])
+        .filter(|d| d[1].abs() > d[0].abs())
+        .max_by(|a, b| a[0].hypot(a[1]).total_cmp(&b[0].hypot(b[1])));
+    let Some([x, y]) = side else { return Some(level) };
+    fit_upright(tris, eye, (right * x + up * y) * y.signum())
+}
+
+/// [`fit_glass`], its up `upright` laid in its plane.
+fn fit_upright(tris: &[[DVec3; 3]], eye: Option<DVec3>, upright: DVec3) -> Option<FittedGlass> {
     let points: Vec<DVec3> = tris.iter().flatten().copied().collect();
     if points.len() < 3 {
         return None;
@@ -968,7 +1057,7 @@ pub fn fit_glass(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass>
     } else {
         eye.map_or(fitted, |e| if fitted.dot(e - mean) < 0.0 { -fitted } else { fitted })
     };
-    let up = DVec3::Z - normal * DVec3::Z.dot(normal);
+    let up = upright - normal * upright.dot(normal);
     let up = up.try_normalize().unwrap_or_else(|| normal.any_orthonormal_vector());
     let right = up.cross(normal);
     let flat: Vec<[f64; 2]> = points
@@ -998,6 +1087,13 @@ pub fn fit_glass(tris: &[[DVec3; 3]], eye: Option<DVec3>) -> Option<FittedGlass>
 
 /// The least a mirror's glass and a lamp's lens can be, m².
 const GLASS_AREA: f64 = 0.0025;
+/// How far from the eye a machine's mirrors are, at most, m.
+const MIRROR_REACH: f64 = 4.0;
+/// What lies this far in front of a glass shuts it in, m: short of the
+/// cab's panes.
+const COVER: std::ops::Range<f64> = 0.015..0.3;
+/// Two glasses' middles this near are one, m.
+const SAME_GLASS: f64 = 0.03;
 const LENS_AREA: f64 = 0.0002;
 
 /// Triangles in pieces that touch (corners within a millimetre), largest
@@ -1020,7 +1116,7 @@ fn pieces(tris: Vec<[DVec3; 3]>, least: f64) -> Vec<Vec<[DVec3; 3]>> {
             parent[a] = b;
         }
     }
-    let mut groups: HashMap<usize, Vec<[DVec3; 3]>> = HashMap::new();
+    let mut groups: BTreeMap<usize, Vec<[DVec3; 3]>> = BTreeMap::new();
     for (i, t) in tris.into_iter().enumerate() {
         groups.entry(root(&mut parent, i)).or_default().push(t);
     }
@@ -1036,6 +1132,20 @@ fn pieces(tris: Vec<[DVec3; 3]>, least: f64) -> Vec<Vec<[DVec3; 3]>> {
         .collect();
     out.sort_by(|a, b| b.0.total_cmp(&a.0));
     out.into_iter().map(|(_, g)| g).collect()
+}
+
+/// How far along the ray from `at` towards `to` it crosses the triangle.
+fn crossed([a, b, c]: &[DVec3; 3], at: DVec3, to: DVec3) -> Option<f64> {
+    let (u, v) = (*b - *a, *c - *a);
+    let p = to.cross(v);
+    let det = u.dot(p);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let s = at - *a;
+    let q = s.cross(u);
+    let (x, y) = (s.dot(p) / det, to.dot(q) / det);
+    (x >= 0.0 && y >= 0.0 && x + y <= 1.0).then(|| v.dot(q) / det)
 }
 
 /// The direction in which `points` spread least about `mean`.
@@ -1121,6 +1231,25 @@ mod tests {
         let h = hull(vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.5, 0.5]]);
         assert_eq!(h.len(), 4);
         assert!(!h.contains(&[0.5, 0.5]));
+    }
+
+    #[test]
+    fn a_screen_tilted_in_its_mount_keeps_its_own_square() {
+        // 0.14 wide, 0.24 tall, facing -X, rolled 7 degrees.
+        let (s, c) = 7.0_f64.to_radians().sin_cos();
+        let at = |y: f64, z: f64| DVec3::new(0.0, y * c - z * s, y * s + z * c);
+        let (a, b, e, d) = (at(0.07, -0.12), at(-0.07, -0.12), at(-0.07, 0.12), at(0.07, 0.12));
+        let fit = fit_screen(&[[a, b, e], [a, e, d]], None).unwrap();
+        assert!((fit.size[0] - 0.14).abs() < 1e-3 && (fit.size[1] - 0.24).abs() < 1e-3, "{:?}", fit.size);
+        assert!(DVec3::from_array(fit.pose.up).dot(at(0.0, 1.0)) > 0.9999);
+    }
+
+    #[test]
+    fn a_ray_crosses_a_triangle_ahead_of_it() {
+        let t = [DVec3::new(1.0, -1.0, -1.0), DVec3::new(1.0, 1.0, -1.0), DVec3::new(1.0, 0.0, 1.0)];
+        assert_eq!(crossed(&t, DVec3::ZERO, DVec3::X), Some(1.0));
+        assert_eq!(crossed(&t, DVec3::ZERO, DVec3::NEG_X), Some(-1.0));
+        assert_eq!(crossed(&t, DVec3::new(0.0, 2.0, 0.0), DVec3::X), None);
     }
 
     #[test]

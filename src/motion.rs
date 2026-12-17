@@ -170,6 +170,18 @@ pub fn observe(m: &Mechanism) -> Observation {
             continue;
         };
         let parent = m.parents[node.index()].map_or(Frame::IDENTITY, |p| Frame::rigid(rest.world[p.index()]));
+        let inputs_own = m.dofs.iter().filter(|d| d.tracks.iter().any(|t| t.node() == node)).count();
+        if (matches!(kind, LocalKind::Ball) || inputs_own > 1)
+            && let Some(split) = per_input(m, node, &series[k], &inputs, parent)
+        {
+            moved.extend(split.into_iter().map(|(kind, range, dof, samples)| Moved {
+                node,
+                kind,
+                range,
+                drivers: BTreeMap::from([(dof, samples)]),
+            }));
+            continue;
+        }
         let origin = Frame::rigid(rest.world[node.index()]).pos;
         let kind = match kind {
             LocalKind::Hinge { axis, pivot } => Kind::Hinge {
@@ -203,6 +215,51 @@ pub fn observe(m: &Mechanism) -> Observation {
         moved.push(Moved { node, kind, range: [low, high], drivers });
     }
     Observation { rest, moved }
+}
+
+/// A node no one axis explains, or one several inputs turn themselves, read
+/// input by input: a component joint free
+/// about several axes (an articulated frame that steers and oscillates, an
+/// axle that pitches and rolls) is one hinge or slide per free axis, each
+/// moved by its own input alone, where a ball would lose their stops.
+/// `None` unless every input that moves it turns or shifts it itself, along
+/// one axis: a part that only follows them (a ram aimed across the joint)
+/// stays a ball.
+fn per_input(
+    m: &Mechanism,
+    node: NodeId,
+    deltas: &[Frame],
+    inputs: &[(usize, f64)],
+    parent: Frame,
+) -> Option<Vec<(Kind, [f64; 2], usize, Vec<(f64, f64)>)>> {
+    let mut dofs: Vec<usize> = inputs.iter().map(|i| i.0).collect();
+    dofs.dedup();
+    let mut out = Vec::new();
+    for dof in dofs {
+        let picked: Vec<usize> = (0..inputs.len()).filter(|&i| inputs[i].0 == dof).collect();
+        let still = picked.iter().all(|&i| {
+            let (_, angle) = axis_angle(deltas[i].rot);
+            angle.abs() < STILL_ANGLE && deltas[i].pos.length() < STILL_DISTANCE
+        });
+        if still {
+            continue;
+        }
+        if !m.dofs[dof].tracks.iter().any(|t| t.node() == node) {
+            return None;
+        }
+        let slice: Vec<Frame> = picked.iter().map(|&i| deltas[i]).collect();
+        let Some((kind, values)) = classify(&slice) else { continue };
+        let kind = match kind {
+            LocalKind::Hinge { axis, pivot } => Kind::Hinge { axis: parent.rot * axis, pivot: parent.point(pivot) },
+            LocalKind::Slide { axis } => Kind::Slide { axis: parent.rot * axis },
+            LocalKind::Ball => return None,
+        };
+        let low = values.iter().copied().fold(0.0, f64::min);
+        let high = values.iter().copied().fold(0.0, f64::max);
+        let samples = picked.iter().zip(&values).map(|(&i, &v)| (inputs[i].1, v)).collect();
+        out.push((kind, [low, high], dof, samples));
+    }
+    (out.len() > 1).then_some(out)
 }
 
 /// `y = c₁x + c₂x² + c₃x³ + c₄x⁴` through the origin, if that fits within
